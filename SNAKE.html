@@ -1,0 +1,487 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snake Arena</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#080e18;color:white;
+ font-family:Arial,sans-serif;overflow:hidden;
+}
+#app{height:100dvh;display:flex;flex-direction:column}
+header{
+ min-height:85px;background:#101a29;
+ display:flex;align-items:center;justify-content:space-between;
+ padding:12px 25px;border-bottom:1px solid #26374d;
+ gap:15px;
+}
+h1{margin:0;color:#42e6b1;letter-spacing:3px;font-size:23px}
+.players{display:flex;gap:25px}
+.player{font-size:12px;color:#9eb1c8;min-width:95px}
+.player input{
+ width:115px;background:#17263a;border:1px solid #30445d;
+ border-radius:5px;color:white;padding:5px;margin-top:5px;
+}
+.player b{display:block;font-size:20px;margin-top:5px}
+#p1score{color:#42e6b1}
+#p2score{color:#60a5fa}
+.lives{letter-spacing:2px;margin-top:5px;font-size:12px}
+#level{color:#fff}
+#arena{
+ flex:1;min-height:0;position:relative;
+ display:flex;align-items:center;justify-content:center;
+ padding:15px;overflow:hidden;
+}
+canvas{
+ display:block;
+ width:min(100%,calc((100dvh - 160px)*1.6));
+ height:auto;
+ max-height:100%;
+ aspect-ratio:80/50;
+ object-fit:contain;
+ background:#0a1421;
+ border:1px solid #263a52;
+ border-radius:5px;
+ box-shadow:0 0 40px #0008;
+}
+#overlay{
+ position:absolute;inset:0;
+ background:#050b16d9;
+ display:flex;align-items:center;justify-content:center;
+ flex-direction:column;text-align:center;
+ backdrop-filter:blur(8px);
+ z-index:5;
+}
+#overlay h2{
+ font-size:clamp(30px,5vw,58px);
+ margin:0 0 12px;color:#42e6b1;
+ text-shadow:0 0 25px currentColor;
+}
+#overlay p{color:#a6b8ce}
+button{
+ padding:13px 30px;border:0;border-radius:8px;
+ background:#42e6b1;color:#06140f;
+ font-size:15px;font-weight:bold;cursor:pointer;
+}
+button:hover{filter:brightness(1.15)}
+#countdown{
+ font-size:55px;color:white;font-weight:bold;
+ animation:count .8s infinite;
+}
+@keyframes count{
+ 0%{transform:scale(.8);opacity:.3}
+ 50%{transform:scale(1.2);opacity:1}
+ 100%{transform:scale(.8);opacity:.3}
+}
+@keyframes victory{
+ 0%{transform:scale(.3) rotate(-8deg);opacity:0}
+ 70%{transform:scale(1.12) rotate(2deg);opacity:1}
+ 100%{transform:scale(1);opacity:1}
+}
+@keyframes glow{
+ 0%,100%{filter:drop-shadow(0 0 5px #42e6b1)}
+ 50%{filter:drop-shadow(0 0 25px #42e6b1)}
+}
+.victory{animation:victory .7s ease-out,glow 1.5s infinite}
+footer{
+ height:40px;flex-shrink:0;background:#101a29;
+ display:flex;justify-content:space-between;align-items:center;
+ padding:0 20px;color:#91a5bf;font-size:12px;
+}
+#status{color:#42e6b1}
+</style>
+</head>
+<body>
+<div id="app">
+
+<header>
+ <h1>SNAKE ARENA</h1>
+ <div class="players">
+  <div class="player">
+   <input id="name1" value="PLAYER 1" maxlength="16">
+   <b id="p1score">0</b>
+   <div class="lives" id="p1lives">❤️❤️❤️❤️❤️</div>
+  </div>
+  <div class="player">
+   <input id="name2" value="PLAYER 2" maxlength="16">
+   <b id="p2score">0</b>
+   <div class="lives" id="p2lives">❤️❤️❤️❤️❤️</div>
+  </div>
+  <div class="player">LEVEL<b id="level">1</b></div>
+ </div>
+</header>
+
+<div id="arena">
+ <canvas id="canvas" width="960" height="600"></canvas>
+
+ <div id="overlay">
+  <h2>SNAKE ARENA</h2>
+  <p>LOCAL MULTIPLAYER · TWO PLAYSTATION CONTROLLERS</p>
+  <p>EDIT PLAYER NAMES ABOVE</p>
+  <button onclick="startGame()">START GAME</button>
+ </div>
+</div>
+
+<footer>
+ <span id="status">CONTROLLERS: 0/2</span>
+ <span>50 × 80 GRID · 5 LIVES · AUTO REMATCH</span>
+</footer>
+</div>
+
+<script>
+const W=80,H=50,CELL=12;
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+const overlay=document.getElementById('overlay');
+
+const colors=['#42e6b1','#60a5fa'];
+const spawns=[
+ {x:15,y:25,dir:{x:1,y:0}},
+ {x:64,y:25,dir:{x:-1,y:0}}
+];
+
+let snakes=[],food=[],score=[0,0],level=1;
+let running=false,paused=false;
+let last=0,acc=0;
+let gamepads=[null,null],previous=[[],[]];
+let countdownTimer=null,roundId=0;
+let audio=null;
+
+function playerName(id){
+ return document.getElementById('name'+(id+1)).value.trim()
+ ||'PLAYER '+(id+1);
+}
+
+function sound(freq=500,duration=.12,type='sine',volume=.07){
+ try{
+  audio ||= new (window.AudioContext||window.webkitAudioContext)();
+  if(audio.state==='suspended')audio.resume();
+  const osc=audio.createOscillator();
+  const gain=audio.createGain();
+  osc.type=type;
+  osc.frequency.setValueAtTime(freq,audio.currentTime);
+  gain.gain.setValueAtTime(volume,audio.currentTime);
+  gain.gain.exponentialRampToValueAtTime(.001,audio.currentTime+duration);
+  osc.connect(gain);gain.connect(audio.destination);
+  osc.start();osc.stop(audio.currentTime+duration);
+ }catch(e){}
+}
+
+function victorySound(){
+ [440,554,659,880].forEach((f,i)=>
+  setTimeout(()=>sound(f,.35,'triangle',.08),i*150));
+}
+
+function makeSnake(id){
+ const p=spawns[id];
+ return{
+  id,body:[
+   {x:p.x,y:p.y},
+   {x:p.x-p.dir.x,y:p.y-p.dir.y},
+   {x:p.x-p.dir.x*2,y:p.y-p.dir.y*2}
+  ],
+  dir:{...p.dir},next:{...p.dir},
+  color:colors[id],lives:5,
+  state:'alive',alpha:1,animation:0,
+  invulnerable:0
+ };
+}
+
+function startGame(){
+ clearTimeout(countdownTimer);
+ roundId++;
+ snakes=[makeSnake(0),makeSnake(1)];
+ score=[0,0];level=1;food=[];
+ for(let i=0;i<4;i++)spawnFood();
+ running=true;paused=false;acc=0;
+ updateUI();
+ overlay.style.display='none';
+ last=performance.now();
+ sound(600,.15);
+ requestAnimationFrame(loop);
+}
+
+function spawnFood(){
+ let p;
+ do{
+  p={x:Math.floor(Math.random()*W),y:Math.floor(Math.random()*H)};
+ }while(snakes.some(s=>s.body.some(b=>b.x===p.x&&b.y===p.y))||
+ food.some(f=>f.x===p.x&&f.y===p.y));
+ food.push(p);
+}
+
+function updateUI(){
+ document.getElementById('p1score').textContent=score[0];
+ document.getElementById('p2score').textContent=score[1];
+ document.getElementById('level').textContent=level;
+ snakes.forEach((s,i)=>{
+  document.getElementById(`p${i+1}lives`).textContent=
+   '❤️'.repeat(s.lives)+'🖤'.repeat(5-s.lives);
+ });
+}
+
+function setDirection(id,x,y){
+ const s=snakes[id];
+ if(!s||s.state!=='alive')return;
+ if(x===-s.dir.x&&y===-s.dir.y)return;
+ s.next={x,y};
+}
+
+function killSnake(s){
+ if(s.state!=='alive')return;
+ s.lives--;
+ s.state='fading';
+ s.animation=0;s.alpha=1;
+ sound(170,.3,'sawtooth');
+ updateUI();
+}
+
+function respawn(s){
+ if(s.lives<=0){
+  s.state='eliminated';s.alpha=0;
+  checkWinner();return;
+ }
+ const p=spawns[s.id];
+ s.body=[
+  {x:p.x,y:p.y},
+  {x:p.x-p.dir.x,y:p.y-p.dir.y},
+  {x:p.x-p.dir.x*2,y:p.y-p.dir.y*2}
+ ];
+ s.dir={...p.dir};s.next={...p.dir};
+ s.state='appearing';s.animation=0;s.alpha=0;
+ s.invulnerable=2500;
+ sound(650,.2,'sine');
+}
+
+function checkWinner(){
+ if(snakes.some(s=>s.state==='eliminated')){
+  const alive=snakes.filter(s=>s.state!=='eliminated');
+  if(alive.length===1)endRound(alive[0].id);
+  else if(alive.length===0)endRound(-1);
+ }
+}
+
+function updateAnimations(delta){
+ snakes.forEach(s=>{
+  if(s.state==='fading'){
+   s.animation+=delta;
+   s.alpha=Math.max(0,1-s.animation/650);
+   if(s.animation>=650)respawn(s);
+  }else if(s.state==='appearing'){
+   s.animation+=delta;
+   s.alpha=Math.min(1,s.animation/850);
+   if(s.animation>=850){s.state='alive';s.alpha=1;}
+  }
+  if(s.invulnerable>0)s.invulnerable-=delta;
+ });
+}
+
+function step(){
+ const next=snakes.map(s=>
+  s.state==='alive'?{x:s.body[0].x+s.next.x,y:s.body[0].y+s.next.y}:null
+ );
+ const growing=snakes.map((s,i)=>s.state==='alive'&&
+  food.some(f=>f.x===next[i].x&&f.y===next[i].y));
+
+ snakes.forEach((s,i)=>{
+  if(s.state!=='alive')return;
+  const n=next[i];
+  if(n.x<0||n.x>=W||n.y<0||n.y>=H){killSnake(s);return;}
+
+  const own=s.body.slice(0,growing[i]?s.body.length:s.body.length-1);
+  if(own.some(p=>p.x===n.x&&p.y===n.y)){killSnake(s);return;}
+
+  const other=snakes[1-i];
+  if(other.state==='alive'){
+   const opponent=other.body.slice(0,growing[1-i]?other.body.length:other.body.length-1);
+   if(opponent.some(p=>p.x===n.x&&p.y===n.y)){
+    killSnake(s);return;
+   }
+  }
+ });
+
+ if(snakes[0].state==='alive'&&snakes[1].state==='alive'){
+  const a=next[0],b=next[1];
+  if(a.x===b.x&&a.y===b.y){
+   killSnake(snakes[0]);killSnake(snakes[1]);
+  }
+ }
+
+ snakes.forEach((s,i)=>{
+  if(s.state!=='alive')return;
+  s.dir={...s.next};
+  s.body.unshift(next[i]);
+  if(growing[i]){
+   score[i]++;
+   sound(780,.08,'sine');
+   food=food.filter(f=>f.x!==next[i].x||f.y!==next[i].y);
+   spawnFood();
+  }else s.body.pop();
+ });
+
+ level=Math.min(20,1+Math.floor((score[0]+score[1])/10));
+ updateUI();
+}
+
+function draw(){
+ const cw=canvas.width/W,ch=canvas.height/H;
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ ctx.fillStyle='#0a1421';
+ ctx.fillRect(0,0,canvas.width,canvas.height);
+
+ ctx.strokeStyle='#17283b';ctx.lineWidth=.5;
+ ctx.beginPath();
+ for(let x=0;x<=W;x++){
+  ctx.moveTo(x*cw,0);ctx.lineTo(x*cw,canvas.height);
+ }
+ for(let y=0;y<=H;y++){
+  ctx.moveTo(0,y*ch);ctx.lineTo(canvas.width,y*ch);
+ }
+ ctx.stroke();
+
+ food.forEach(f=>{
+  ctx.fillStyle='#ff5874';
+  ctx.shadowColor='#ff5874';ctx.shadowBlur=12;
+  ctx.beginPath();
+  ctx.arc((f.x+.5)*cw,(f.y+.5)*ch,4,0,Math.PI*2);
+  ctx.fill();ctx.shadowBlur=0;
+ });
+
+ snakes.forEach(s=>{
+  if(s.state==='eliminated')return;
+  ctx.save();
+  ctx.globalAlpha=s.alpha;
+  if(s.invulnerable>0&&s.state==='alive'&&
+   Math.floor(s.invulnerable/120)%2===0)ctx.globalAlpha*=.25;
+  s.body.forEach((p,i)=>{
+   ctx.fillStyle=i===0?'#ffffff':s.color;
+   ctx.fillRect(p.x*cw+1,p.y*ch+1,cw-2,ch-2);
+  });
+  ctx.restore();
+ });
+}
+
+function loop(time){
+ if(!running||paused)return;
+ const delta=Math.min(time-last,100);
+ last=time;
+ updateAnimations(delta);
+ acc+=delta;
+ const speed=Math.max(45,140-(level-1)*5);
+ while(acc>=speed){
+  step();acc-=speed;
+  if(!running)return;
+ }
+ draw();
+ requestAnimationFrame(loop);
+}
+
+function endRound(winner){
+ if(!running)return;
+ running=false;
+ const id=roundId;
+ const title=winner===-1?'DRAW!':playerName(winner)+' WINS!';
+ const color=winner===-1?'#ffffff':colors[winner];
+
+ victorySound();
+
+ overlay.innerHTML=`
+  <div style="font-size:45px;margin-bottom:15px">🏆 ✨</div>
+  <h2 class="victory" style="color:${color}">${title}</h2>
+  <p style="font-size:18px">FINAL SCORE</p>
+  <p>${playerName(0)}: ${score[0]} &nbsp; | &nbsp; ${playerName(1)}: ${score[1]}</p>
+  <p>NEXT ROUND STARTS IN</p>
+  <div id="countdown">5</div>
+  <button onclick="startGame()">PLAY AGAIN</button>
+ `;
+ overlay.style.display='flex';
+
+ let remaining=5;
+ countdownTimer=setInterval(()=>{
+  if(id!==roundId){clearInterval(countdownTimer);return;}
+  remaining--;
+  const el=document.getElementById('countdown');
+  if(el)el.textContent=remaining;
+  if(remaining<=0){
+   clearInterval(countdownTimer);
+   if(id===roundId)startGame();
+  }
+ },1000);
+}
+
+function togglePause(){
+ if(!running)return;
+ paused=!paused;
+ if(paused){
+  overlay.style.display='flex';
+  overlay.innerHTML='<h2>PAUSED</h2><button onclick="togglePause()">RESUME</button>';
+ }else{
+  overlay.style.display='none';
+  last=performance.now();acc=0;
+  requestAnimationFrame(loop);
+ }
+}
+
+document.addEventListener('keydown',e=>{
+ const k=e.key.toLowerCase();
+ const keys={
+  w:[0,0,-1],s:[0,0,1],a:[0,-1,0],d:[0,1,0],
+  arrowup:[1,0,-1],arrowdown:[1,0,1],
+  arrowleft:[1,-1,0],arrowright:[1,1,0]
+ };
+ if(keys[k]){
+  e.preventDefault();
+  const [id,x,y]=keys[k];
+  setDirection(id,x,y);
+ }
+ if(k==='escape'||k===' ')togglePause();
+});
+
+function refreshControllers(){
+ const pads=Array.from(navigator.getGamepads?navigator.getGamepads():[]);
+ gamepads=[
+  pads.find(p=>p&&p.connected&&p.index===0)||null,
+  pads.find(p=>p&&p.connected&&p.index===1)||null
+ ];
+ document.getElementById('status').textContent=
+ `CONTROLLERS: ${gamepads.filter(Boolean).length}/2 CONNECTED`;
+}
+
+function controllerLoop(){
+ refreshControllers();
+ for(let id=0;id<2;id++){
+  const pad=gamepads[id];if(!pad)continue;
+  const b=pad.buttons;
+  const pressed=i=>!!b[i]?.pressed;
+  const edge=i=>pressed(i)&&!previous[id][i];
+
+  if(pressed(12))setDirection(id,0,-1);
+  if(pressed(13))setDirection(id,0,1);
+  if(pressed(14))setDirection(id,-1,0);
+  if(pressed(15))setDirection(id,1,0);
+
+  const x=pad.axes[0]||0,y=pad.axes[1]||0;
+  if(Math.abs(x)>.55||Math.abs(y)>.55){
+   if(Math.abs(x)>Math.abs(y))setDirection(id,x>0?1:-1,0);
+   else setDirection(id,0,y>0?1:-1);
+  }
+
+  if(edge(0)&&!running)startGame();
+  if(edge(1)&&running)togglePause();
+  previous[id]=b.map(v=>v.pressed);
+ }
+ requestAnimationFrame(controllerLoop);
+}
+
+window.addEventListener('gamepadconnected',refreshControllers);
+window.addEventListener('gamepaddisconnected',refreshControllers);
+
+resize();
+requestAnimationFrame(controllerLoop);
+draw();
+</script>
+</body>
+</html>

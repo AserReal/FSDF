@@ -1,0 +1,539 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DROPZONE 3D</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101713;color:white;font-family:Arial;overflow:hidden}
+header{height:42px;background:#101a16;padding:12px 18px;font-weight:900;letter-spacing:2px}
+header span{color:#65e6a8}
+#game{height:calc(100vh - 112px);display:grid;grid-template-columns:1fr 1fr;gap:3px;background:#26372d}
+.view{position:relative;overflow:hidden;min-width:0}
+canvas{width:100%;height:100%;display:block}
+.hud{position:absolute;top:12px;left:12px;font-weight:bold;text-shadow:0 2px 5px black;font-size:13px;pointer-events:none}
+.health{width:145px;height:8px;background:#333;margin-top:7px}
+.health div{height:100%;background:#5ce6a2}
+#bottom{height:70px;background:#101a16;padding:10px 15px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#c2d0c7;line-height:1.6}
+button{background:#234b3b;color:white;border:1px solid #65e6a8;padding:10px 18px;cursor:pointer;font-weight:bold}
+#menu{position:fixed;inset:42px 0 70px;background:#07100de8;z-index:10;display:grid;place-items:center}
+.panel{background:#15241c;border:1px solid #47644f;padding:28px;border-radius:14px;width:min(460px,90%)}
+.panel h1{font-size:36px;margin:0}.panel h1 span{color:#65e6a8}
+.panel p{font-size:13px;color:#bdcabe;line-height:1.7}
+#message{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);font-size:24px;font-weight:900;text-shadow:0 3px 10px black;pointer-events:none}
+@media(max-width:600px){#bottom{font-size:9px}}
+</style>
+</head>
+<body>
+<header>DROP<span>ZONE</span> <small>3D BATTLE ROYALE</small></header>
+
+<div id="game">
+<section class="view">
+<div class="hud">PLAYER 1 <div id="hp1">100 HP</div><div class="health"><div id="bar1"></div></div><div id="ammo1">30 / 120</div></div>
+</section>
+<section class="view">
+<div class="hud">PLAYER 2 <div id="hp2">100 HP</div><div class="health"><div id="bar2"></div></div><div id="ammo2">30 / 120</div></div>
+</section>
+</div>
+
+<div id="bottom">
+<div>
+P1 WASD · F SHOOT · SHIFT AIM · Q/E WEAPONS<br>
+P2 ARROWS · ENTER SHOOT · RIGHT SHIFT AIM · NUMPAD 1/2<br>
+PS1: D-PAD MOVE · X/O/□/△ CAMERA · L2 AIM · R2 SHOOT · L1/R1 WEAPONS
+</div>
+<button onclick="restart()">RESTART</button>
+</div>
+
+<div id="message"></div>
+
+<div id="menu">
+<div class="panel">
+<h1>DROP<span>ZONE</span></h1>
+<p>3D LOCAL BATTLE ROYALE.</p>
+<p>Two players. Two cameras. One battlefield. Fight through forests, rocks and abandoned buildings.</p>
+<p>Eliminated players respawn automatically. Objects have physical collision.</p>
+<button onclick="start()" style="width:100%">DEPLOY</button>
+</div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const views=[...document.querySelectorAll('.view')];
+const scenes=[],renderers=[],cameras=[];
+const world={size:180};
+const players=[],bullets=[],obstacles=[];
+const clock=new THREE.Clock();
+let running=false;
+const keys={};
+
+addEventListener('keydown',e=>keys[e.code]=true);
+addEventListener('keyup',e=>keys[e.code]=false);
+
+function material(color,roughness=1){
+return new THREE.MeshStandardMaterial({color,roughness});
+}
+
+const mats={
+grass:material(0x526e40),
+trunk:material(0x65452b),
+leaves:material(0x28633b),
+leaves2:material(0x397847),
+rock:material(0x777f78),
+rockLight:material(0x969d91),
+wall:material(0x858675),
+roof:material(0x555e51),
+road:material(0x857b60),
+white:material(0xffffff)
+};
+
+function makeScene(i){
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x9ab7bd);
+scene.fog=new THREE.Fog(0x9ab7bd,100,220);
+
+const camera=new THREE.PerspectiveCamera(65,1,.1,350);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+views[i].appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xcce5ff,0x536344,2));
+
+const sun=new THREE.DirectionalLight(0xfff0d5,3);
+sun.position.set(-50,100,60);
+sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+scene.add(sun);
+
+scenes.push(scene);
+cameras.push(camera);
+renderers.push(renderer);
+}
+
+makeScene(0);
+makeScene(1);
+
+// Shared 3D environment.
+const scene=scenes[0];
+
+function addMesh(geometry,mat,x,y,z,cast=true){
+const m=new THREE.Mesh(geometry,mat);
+m.position.set(x,y,z);
+m.castShadow=cast;
+m.receiveShadow=true;
+scene.add(m);
+return m;
+}
+
+function terrainHeight(x,z){
+return Math.sin(x*.055)*1.2+
+Math.cos(z*.045)*1.1+
+Math.sin((x+z)*.025)*.8;
+}
+
+const groundGeometry=new THREE.PlaneGeometry(180,180,120,120);
+groundGeometry.rotateX(-Math.PI/2);
+const pos=groundGeometry.attributes.position;
+for(let i=0;i<pos.count;i++){
+let x=pos.getX(i),z=pos.getZ(i);
+pos.setY(i,terrainHeight(x,z));
+}
+groundGeometry.computeVertexNormals();
+
+const ground=new THREE.Mesh(groundGeometry,mats.grass);
+ground.receiveShadow=true;
+scene.add(ground);
+
+// Roads
+function road(x,z,w,d){
+let m=addMesh(new THREE.BoxGeometry(w,.12,d),mats.road,x,.1,z,false);
+m.receiveShadow=true;
+}
+road(0,0,180,9);
+road(0,0,8,180);
+
+// Trees
+function tree(x,z){
+let y=terrainHeight(x,z);
+let group=new THREE.Group();
+
+let trunk=new THREE.Mesh(
+new THREE.CylinderGeometry(.28,.48,3,8),
+mats.trunk);
+trunk.position.y=1.5;
+trunk.castShadow=true;
+group.add(trunk);
+
+for(let i=0;i<3;i++){
+let leaves=new THREE.Mesh(
+new THREE.ConeGeometry(2.1-i*.25,3.7,8),
+i===1?mats.leaves2:mats.leaves);
+leaves.position.y=3.3+i*1.25;
+leaves.castShadow=true;
+leaves.receiveShadow=true;
+group.add(leaves);
+}
+
+group.position.set(x,y,z);
+scene.add(group);
+
+obstacles.push({x,z,r:1.05,height:6,type:'tree'});
+}
+
+// Rocks
+function rock(x,z){
+let y=terrainHeight(x,z);
+let geo=new THREE.IcosahedronGeometry(1,1);
+let mesh=addMesh(geo,mats.rock,x,y+.7,z);
+mesh.scale.set(
+.8+Math.random()*1.3,
+.5+Math.random()*.7,
+.8+Math.random()*1.3
+);
+mesh.rotation.set(Math.random(),Math.random(),Math.random());
+
+obstacles.push({
+x,z,r:Math.max(mesh.scale.x,mesh.scale.z)*.85,
+height:mesh.scale.y*2,type:'rock'
+});
+}
+
+// Buildings
+function building(x,z){
+let y=terrainHeight(x,z);
+const group=new THREE.Group();
+
+let body=new THREE.Mesh(
+new THREE.BoxGeometry(12,5,10),mats.wall);
+body.position.y=2.5;
+body.castShadow=true;
+body.receiveShadow=true;
+group.add(body);
+
+let roof=new THREE.Mesh(
+new THREE.BoxGeometry(13,.8,11),mats.roof);
+roof.position.y=5.4;
+roof.castShadow=true;
+group.add(roof);
+
+group.position.set(x,y,z);
+scene.add(group);
+
+// Four solid wall collision zones.
+obstacles.push({x:x,z:z-5.5,r:6.5,type:'wall',axis:'z'});
+obstacles.push({x:x,z:z+5.5,r:6.5,type:'wall',axis:'z'});
+obstacles.push({x:x-6.5,z:z,r:5.5,type:'wall',axis:'x'});
+obstacles.push({x:x+6.5,z:z,r:5.5,type:'wall',axis:'x'});
+}
+
+for(let i=0;i<170;i++){
+let x=(Math.random()-.5)*165;
+let z=(Math.random()-.5)*165;
+if(Math.abs(x)<13&&Math.abs(z)<13)continue;
+tree(x,z);
+}
+
+for(let i=0;i<65;i++){
+let x=(Math.random()-.5)*165;
+let z=(Math.random()-.5)*165;
+if(Math.abs(x)<12&&Math.abs(z)<12)continue;
+rock(x,z);
+}
+
+building(-35,-25);
+building(35,30);
+building(-45,40);
+building(45,-45);
+
+// Player models
+function createPlayer(id,x,z,color){
+let group=new THREE.Group();
+const body=addLocal(
+new THREE.CapsuleGeometry(.55,1.1,5,10),
+material(color),0,1.3,0);
+group.add(body);
+
+const head=addLocal(
+new THREE.SphereGeometry(.38,12,12),
+material(0xd4a77e),0,2.35,0);
+group.add(head);
+
+const gun=addLocal(
+new THREE.BoxGeometry(.18,.18,1.2),
+material(0x252d2a),0,1.55,-.85);
+group.add(gun);
+
+scene.add(group);
+
+return {
+id,group,x,z,hp:100,alive:true,
+ammo:30,reserve:120,weapon:0,
+cool:0,angle:0,panX:0,panY:0,
+respawn:0,spawnX:x,spawnZ:z,
+aim:false
+};
+}
+
+function addLocal(geo,mat,x,y,z){
+let m=new THREE.Mesh(geo,mat);
+m.position.set(x,y,z);
+m.castShadow=true;
+return m;
+}
+
+players.push(createPlayer(1,-55,-55,0x40dba0));
+players.push(createPlayer(2,55,55,0xe6a65e));
+
+function gamepad(index){
+return navigator.getGamepads?.()[index];
+}
+function pressed(g,b){
+return !!g?.buttons?.[b]?.pressed;
+}
+
+function input(p){
+let one=p.id===1;
+let g=gamepad(one?0:1);
+
+let up=pressed(g,12)||(one?keys.KeyW:keys.ArrowUp);
+let down=pressed(g,13)||(one?keys.KeyS:keys.ArrowDown);
+let left=pressed(g,14)||(one?keys.KeyA:keys.ArrowLeft);
+let right=pressed(g,15)||(one?keys.KeyD:keys.ArrowRight);
+
+let dx=(right?1:0)-(left?1:0);
+let dz=(down?1:0)-(up?1:0);
+
+if(Math.abs(g?.axes?.[0]||0)>.2)dx=g.axes[0];
+if(Math.abs(g?.axes?.[1]||0)>.2)dz=g.axes[1];
+
+return {
+dx,dz,
+aim:pressed(g,6)||(one?keys.ShiftLeft:keys.ShiftRight),
+shoot:pressed(g,7)||(one?keys.KeyF:keys.Enter),
+prev:pressed(g,4)||(one?keys.KeyQ:keys.Numpad1),
+next:pressed(g,5)||(one?keys.KeyE:keys.Numpad2),
+cx:(pressed(g,1)?1:0)-(pressed(g,0)?1:0),
+cz:(pressed(g,2)?1:0)-(pressed(g,3)?1:0)
+};
+}
+
+function collision(x,z){
+for(const o of obstacles){
+if(o.axis==='x'){
+if(Math.abs(z-o.z)<o.r+.55&&Math.abs(x-o.x)<.7)return true;
+}else if(o.axis==='z'){
+if(Math.abs(x-o.x)<o.r+.55&&Math.abs(z-o.z)<.7)return true;
+}else if(Math.hypot(x-o.x,z-o.z)<o.r+.65)return true;
+}
+return false;
+}
+
+function movePlayer(p,dx,dz){
+let nx=THREE.MathUtils.clamp(p.x+dx,-87,87);
+let nz=THREE.MathUtils.clamp(p.z+dz,-87,87);
+
+// Axis-separated collision lets players slide along obstacles.
+if(!collision(nx,p.z))p.x=nx;
+if(!collision(p.x,nz))p.z=nz;
+
+p.group.position.set(p.x,terrainHeight(p.x,p.z),p.z);
+}
+
+function fire(p){
+if(p.cool>0||p.ammo<=0)return;
+p.cool=.2;
+p.ammo--;
+
+let direction=new THREE.Vector3(
+Math.sin(p.angle),0,Math.cos(p.angle)
+);
+
+let origin=new THREE.Vector3(p.x,terrainHeight(p.x,p.z)+1.5,p.z);
+origin.addScaledVector(direction,1.2);
+
+const bullet=new THREE.Mesh(
+new THREE.SphereGeometry(.12,8,8),
+material(0xffe6a0)
+);
+bullet.position.copy(origin);
+scene.add(bullet);
+
+bullets.push({
+mesh:bullet,
+position:origin,
+direction,
+owner:p.id,
+life:2,
+damage:weapons[p.weapon].damage
+});
+}
+
+const weapons=[
+{name:'RIFLE',damage:20},
+{name:'SHOTGUN',damage:12},
+{name:'SMG',damage:10}
+];
+
+function switchWeapon(p,d){
+p.weapon=(p.weapon+d+3)%3;
+p.ammo=[30,6,40][p.weapon];
+}
+
+function respawn(p){
+p.x=p.spawnX;
+p.z=p.spawnZ;
+p.hp=100;
+p.alive=true;
+p.respawn=0;
+p.ammo=30;
+p.reserve=120;
+p.group.visible=true;
+p.group.position.set(p.x,terrainHeight(p.x,p.z),p.z);
+p.protection=3;
+}
+
+function update(dt){
+if(!running)return;
+
+players.forEach(p=>{
+if(!p.alive){
+p.respawn-=dt;
+if(p.respawn<=0)respawn(p);
+return;
+}
+
+p.cool=Math.max(0,p.cool-dt);
+p.protection=Math.max(0,(p.protection||0)-dt);
+
+let v=input(p);
+let dx=v.dx,dz=v.dz;
+let length=Math.hypot(dx,dz);
+
+if(length>.1){
+dx/=length;dz/=length;
+let speed=7*dt;
+movePlayer(p,dx*speed,dz*speed);
+p.angle=Math.atan2(dx,dz);
+}
+
+p.panX=THREE.MathUtils.clamp(p.panX+v.cx*dt*12,-20,20);
+p.panY=THREE.MathUtils.clamp(p.panY+v.cz*dt*12,-15,15);
+
+if(v.prev&&!p.prevLock)switchWeapon(p,-1);
+if(v.next&&!p.nextLock)switchWeapon(p,1);
+p.prevLock=v.prev;p.nextLock=v.next;
+
+p.aim=v.aim;
+if(v.shoot)fire(p);
+});
+
+bullets.forEach(b=>{
+b.position.addScaledVector(b.direction,25*dt);
+b.life-=dt;
+b.mesh.position.copy(b.position);
+
+// Terrain and object collision.
+let hit=obstacles.some(o=>Math.hypot(
+b.position.x-o.x,b.position.z-o.z
+)<(o.r||.8));
+
+if(hit)b.life=0;
+
+players.forEach(p=>{
+if(p.id===b.owner||!p.alive||p.protection>0)return;
+
+let distance=Math.hypot(
+p.x-b.position.x,
+p.z-b.position.z
+);
+
+if(distance<1.1&&Math.abs(b.position.y-(terrainHeight(p.x,p.z)+1.3))<2){
+p.hp-=b.damage;
+b.life=0;
+if(p.hp<=0){
+p.hp=0;
+p.alive=false;
+p.respawn=3;
+p.group.visible=false;
+}
+}
+});
+});
+
+for(let i=bullets.length-1;i>=0;i--){
+if(bullets[i].life<=0){
+scene.remove(bullets[i].mesh);
+bullets.splice(i,1);
+}
+}
+
+players.forEach(p=>{
+document.getElementById('hp'+p.id).textContent=
+p.alive?Math.ceil(p.hp)+' HP':
+'RESPAWNING '+Math.ceil(p.respawn)+'s';
+
+document.getElementById('bar'+p.id).style.width=
+p.hp+'%';
+
+document.getElementById('ammo'+p.id).textContent=
+p.ammo+' / '+p.reserve+' · '+weapons[p.weapon].name;
+});
+}
+
+function render(){
+views.forEach((view,i)=>{
+let p=players[i];
+let w=view.clientWidth,h=view.clientHeight;
+let renderer=renderers[i];
+renderer.setSize(w,h,false);
+cameras[i].aspect=w/h;
+cameras[i].updateProjectionMatrix();
+
+let angle=p.angle+p.panX*.04;
+let target=new THREE.Vector3(
+p.x,terrainHeight(p.x,p.z)+1.5,p.z
+);
+
+let offset=new THREE.Vector3(
+Math.sin(angle)*9,
+5+p.panY*.08,
+Math.cos(angle)*9
+);
+
+let cameraPosition=target.clone().add(offset);
+cameras[i].position.lerp(cameraPosition,.15);
+cameras[i].lookAt(target);
+
+renderer.render(scenes[i],cameras[i]);
+});
+}
+
+document.querySelector('#menu button').addEventListener('click',()=>{
+    running=true;
+    document.getElementById('menu').style.display='none';
+});
+
+function restart(){
+players.forEach(p=>respawn(p));
+bullets.forEach(b=>scene.remove(b.mesh));
+bullets.length=0;
+}
+
+function animate(){
+requestAnimationFrame(animate);
+let dt=Math.min(clock.getDelta(),.04);
+update(dt);
+render();
+}
+
+animate();
+</script>
+</body>
+</html>
